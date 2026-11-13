@@ -28,7 +28,32 @@ from starlette.concurrency import run_in_threadpool
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-from rembg import remove
+from rembg import remove, new_session
+
+ALLOWED_REMBG_MODELS = {
+    "isnet-general-use",
+    "birefnet-general-lite",
+    "birefnet-general",
+    "birefnet-portrait",
+    "u2net_human_seg",
+    "isnet-anime",
+    "u2net",
+    "u2netp",
+    "silueta",
+}
+DEFAULT_REMBG_MODEL = "isnet-general-use"
+_rembg_sessions: Dict[str, Any] = {}
+_rembg_session_lock = Lock()
+
+
+def get_rembg_session(model_name: str):
+    """Return a cached ONNX session for the requested rembg model."""
+    resolved_model = model_name if model_name in ALLOWED_REMBG_MODELS else DEFAULT_REMBG_MODEL
+    with _rembg_session_lock:
+        if resolved_model not in _rembg_sessions:
+            logger.info(f"Initializing rembg ONNX session for model: {resolved_model}")
+            _rembg_sessions[resolved_model] = new_session(resolved_model)
+        return _rembg_sessions[resolved_model], resolved_model
 
 STIRLING_PDF_URL = os.getenv("STIRLING_PDF_URL")
 
@@ -336,9 +361,54 @@ download_progress = {
 }
 progress_lock = Lock()
 
+def _parse_bgcolor(bgcolor: Optional[str]) -> Optional[tuple]:
+    """Parse optional hex (#RRGGBB or #RRGGBBAA) or comma-separated RGBA background color."""
+    if not bgcolor:
+        return None
+    raw = bgcolor.strip()
+    if not raw or raw.lower() in ("transparent", "none"):
+        return None
+    if raw.startswith("#"):
+        hex_val = raw[1:]
+        if len(hex_val) == 6:
+            try:
+                r = int(hex_val[0:2], 16)
+                g = int(hex_val[2:4], 16)
+                b = int(hex_val[4:6], 16)
+                return (r, g, b, 255)
+            except ValueError:
+                return None
+        elif len(hex_val) == 8:
+            try:
+                r = int(hex_val[0:2], 16)
+                g = int(hex_val[2:4], 16)
+                b = int(hex_val[4:6], 16)
+                a = int(hex_val[6:8], 16)
+                return (r, g, b, a)
+            except ValueError:
+                return None
+    return None
+
+
 @app.post("/api/remove-background")
-async def remove_background_handler(files: List[UploadFile] = File(...)):
+async def remove_background_handler(
+    files: List[UploadFile] = File(...),
+    model: str = Form(DEFAULT_REMBG_MODEL),
+    alpha_matting: bool = Form(False),
+    alpha_matting_foreground_threshold: int = Form(240),
+    alpha_matting_background_threshold: int = Form(10),
+    alpha_matting_erode_size: int = Form(10),
+    post_process_mask: bool = Form(True),
+    bgcolor: Optional[str] = Form(None),
+):
     try:
+        fg_thresh = max(1, min(255, int(alpha_matting_foreground_threshold)))
+        bg_thresh = max(0, min(254, int(alpha_matting_background_threshold)))
+        if bg_thresh >= fg_thresh:
+            bg_thresh = max(0, fg_thresh - 10)
+        erode_sz = max(1, min(40, int(alpha_matting_erode_size)))
+        parsed_bgcolor = _parse_bgcolor(bgcolor)
+
         output_files = []
         for file in files:
             safe_name = sanitize_filename(file.filename, "image.png")
@@ -347,25 +417,65 @@ async def remove_background_handler(files: List[UploadFile] = File(...)):
                 # Save uploaded file
                 with open(file_path, "wb") as buffer:
                     shutil.copyfileobj(file.file, buffer)
-                
+
                 # Process image in a separate thread to avoid blocking the FastAPI event loop
                 def process_image(fp, out_p):
-                    with Image.open(fp) as input_image:
-                        logger.info(f"Input image format: {input_image.format}, mode: {input_image.mode}")
-                        # Remove background
-                        result = remove(input_image)
+                    session, resolved_model = get_rembg_session(model)
+                    with Image.open(fp) as raw_image:
+                        logger.info(
+                            f"Input image format: {raw_image.format}, mode: {raw_image.mode}, "
+                            f"model: {resolved_model}, alpha_matting: {alpha_matting}, "
+                            f"post_process_mask: {post_process_mask}"
+                        )
+                        input_image = ImageOps.exif_transpose(raw_image)
+                        remove_kwargs: Dict[str, Any] = {
+                            "session": session,
+                            "post_process_mask": post_process_mask,
+                        }
+                        if parsed_bgcolor is not None:
+                            remove_kwargs["bgcolor"] = parsed_bgcolor
+
+                        if alpha_matting:
+                            try:
+                                result = remove(
+                                    input_image,
+                                    alpha_matting=True,
+                                    alpha_matting_foreground_threshold=fg_thresh,
+                                    alpha_matting_background_threshold=bg_thresh,
+                                    alpha_matting_erode_size=erode_sz,
+                                    **remove_kwargs,
+                                )
+                            except Exception as mat_err:
+                                logger.warning(
+                                    f"Alpha matting fallback triggered ({mat_err}); retrying with standard mask."
+                                )
+                                result = remove(
+                                    input_image,
+                                    alpha_matting=False,
+                                    **remove_kwargs,
+                                )
+                        else:
+                            result = remove(
+                                input_image,
+                                alpha_matting=False,
+                                **remove_kwargs,
+                            )
+
                         logger.info(f"Result mode: {result.mode}")
                         # Always save as PNG to preserve transparency
-                        result.save(str(out_p), 'PNG', optimize=True)
+                        result.save(str(out_p), "PNG", optimize=True)
+                    return resolved_model
 
                 output_filename = f"nobg_{Path(safe_name).stem}.png"
                 output_path = OUTPUT_DIR / output_filename
-                
-                await run_in_threadpool(process_image, file_path, output_path)
-                
+
+                used_model = await run_in_threadpool(process_image, file_path, output_path)
+
                 output_files.append({
                     "filename": output_filename,
-                    "url": f"/api/download/{output_filename}"
+                    "url": f"/api/download/{output_filename}",
+                    "preview_url": f"/api/download/{output_filename}?preview=true",
+                    "model": used_model,
                 })
             finally:
                 # Always clean up the uploaded temporary source file
@@ -374,7 +484,7 @@ async def remove_background_handler(files: List[UploadFile] = File(...)):
                         file_path.unlink()
                 except Exception as ex:
                     logger.warning(f"Failed to delete temp upload {file_path}: {ex}")
-        
+
         return {"message": "Background removal processed", "files": output_files}
     except Exception as e:
         logger.error(f"Error in remove_background: {str(e)}\n{traceback.format_exc()}")
@@ -1023,7 +1133,7 @@ def cleanup_after_transfer(path: Path, task_id: Optional[str] = None):
     threading.Thread(target=_delayed_delete, daemon=True).start()
 
 @app.get("/api/download/{filename:path}")
-async def download_file(filename: str, task_id: Optional[str] = None):
+async def download_file(filename: str, task_id: Optional[str] = None, preview: bool = False):
     try:
         # Sanitize path and task_id to prevent directory traversal
         clean_name = sanitize_filename(filename, "")
@@ -1068,6 +1178,14 @@ async def download_file(filename: str, task_id: Optional[str] = None):
         if not target_path:
             logger.error(f"File not found: {filename}")
             raise HTTPException(status_code=404, detail="File not found")
+
+        if preview:
+            media_type = "image/png" if clean_name.lower().endswith(".png") else "application/octet-stream"
+            return FileResponse(
+                path=target_path,
+                filename=clean_name,
+                media_type=media_type,
+            )
 
         # Return file and schedule immediate server-side deletion after client download finishes
         cleanup_task = BackgroundTask(cleanup_after_transfer, target_path, resolved_task_id)

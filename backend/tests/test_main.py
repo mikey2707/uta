@@ -110,6 +110,40 @@ def test_user_photo_background_removal():
     alpha_extrema = cutout.getextrema()[3]
     assert alpha_extrema[0] == 0, "Expected transparent background pixels"
 
+
+def test_background_removal_advanced_options():
+    """Unit test for Background Remover with model presets, alpha matting, and non-destructive preview URL."""
+    assert USER_TEST_IMAGE.exists(), "User test image not found"
+
+    with open(USER_TEST_IMAGE, "rb") as f:
+        img_bytes = f.read()
+
+    files = [
+        ("files", ("bateman_portrait.png", img_bytes, "image/png"))
+    ]
+    data = {
+        "model": "u2net_human_seg",
+        "alpha_matting": "true",
+        "alpha_matting_foreground_threshold": "240",
+        "alpha_matting_background_threshold": "10",
+        "alpha_matting_erode_size": "10",
+        "post_process_mask": "true",
+    }
+    response = client.post("/api/remove-background", files=files, data=data)
+    assert response.status_code == 200
+    res_json = response.json()
+    assert "files" in res_json
+    assert len(res_json["files"]) == 1
+    file_entry = res_json["files"][0]
+    assert file_entry["model"] == "u2net_human_seg"
+    assert "preview_url" in file_entry
+
+    # Verify preview_url serves the PNG without deleting it
+    preview_resp = client.get(file_entry["preview_url"])
+    assert preview_resp.status_code == 200
+    cutout = Image.open(io.BytesIO(preview_resp.content))
+    assert cutout.mode == "RGBA"
+
 def test_video_info_extraction():
     """Unit test for Video Downloader: Metadata Extraction with user video link."""
     response = client.post("/api/get-video-info", data={"url": TEST_VIDEO_URL})
