@@ -1,0 +1,14 @@
+{
+  "ai-background-remover": {
+    "name": "AI Background Remover Studio",
+    "shortDesc": "100% local in-browser AI or BiRefNet HD + interactive Erase/Restore touch-up brush"
+  },
+  "video-downloader": {
+    "name": "Video & Audio Downloader",
+    "shortDesc": "Download HD MP4 videos or 320kbps MP3 audio from YouTube, Vimeo & more (yt-dlp)"
+  },
+  "ffmpeg-audio-converter": {
+    "name": "FFmpeg Audio Converter",
+    "shortDesc": "Extract audio from video or convert MP3, WAV, AAC, FLAC, OGG & M4A in-browser via WASM"
+  }
+}

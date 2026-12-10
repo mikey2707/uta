@@ -2,12 +2,15 @@
 __pycache__/
 *.py[cod]
 venv/
+.venv/
+.pytest_cache/
 *.so
 *.log
 
-# Node
+# Node & Staged Assets
 node_modules/
 dist/
+frontend/public/pdfjs/
 .env
 .env.local
 .env.*.local

@@ -1,65 +1,49 @@
 # Unified Tools App (UTA)
 
-[![React](https://img.shields.io/badge/Frontend-React%2018%20%7C%20TypeScript-blue?logo=react)](https://reactjs.org/)
-[![Vite](https://img.shields.io/badge/Bundler-Vite%205-purple?logo=vite)](https://vitejs.dev/)
-[![TailwindCSS](https://img.shields.io/badge/Styling-Tailwind%20CSS%203-38bdf8?logo=tailwindcss)](https://tailwindcss.com/)
+[![React](https://img.shields.io/badge/Frontend-React%2019%20%7C%20TypeScript-61dafb?logo=react)](https://react.dev/)
+[![Vite](https://img.shields.io/badge/Bundler-Vite%206-7c3aed?logo=vite)](https://vite.dev/)
+[![TailwindCSS](https://img.shields.io/badge/Styling-Tailwind%20CSS%204-38bdf8?logo=tailwindcss)](https://tailwindcss.com/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?logo=fastapi)](https://fastapi.tiangolo.com/)
 [![Docker](https://img.shields.io/badge/Deployment-Docker%20Compose-2496ED?logo=docker)](https://www.docker.com/)
-[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python)](https://python.org)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python)](https://python.org)
 
-An all-in-one web utility suite featuring AI-powered background removal, image conversion, video and audio downloading, and format transcoding. Designed with a sleek, modern **Crimson / Dark** aesthetic powered by **Aceternity UI**, **Componentry**, **Radix UI**, and **Framer Motion**.
+A **privacy-first, all-in-one browser utility suite** packing **551 tools** across 12 categories inside a single self-hosted container — styled with a **Purple Liquid Glass** aesthetic and expandable frosted-glass sidebar.
 
----
-
-## Features
-
-### 1. AI Background Remover
-- Instant AI-driven background removal powered by ONNX `rembg`.
-- Interactive **Before / After Comparison Slider** with smooth drag handles.
-- Transparency preview with checkerboard background.
-- Direct single-click PNG download.
-
-### 2. Multi-Format Image Converter
-- Convert between **PNG, JPEG, WebP, GIF, BMP, and TIFF**.
-- Adjustable quality slider (1% – 100%).
-- Dimension resizing with aspect ratio preservation.
-- Live file size and conversion output preview.
-
-### 3. Video Downloader
-- YouTube and web video downloads powered by modern `yt-dlp`.
-- Multi-client fallbacks (`android`, `ios`, `web`) with Node.js JavaScript challenge solver.
-- Task-isolated download directories (`downloads/{task_id}/`) preventing race conditions.
-- Resolution and format selection (best video + audio, up to 1080p/4K).
-- Audio-only (MP3) extraction option.
-- Real-time download progress tracking with animated progress bars.
-
-### 4. Audio Converter
-- Convert audio files between **MP3, WAV, AAC, FLAC, OGG, and M4A**.
-- Configurable audio bitrates (128k, 192k, 256k, 320k) powered by FFmpeg.
-- Upload preview, file size reporting, and one-click audio download.
-
-### 5. PDF Tools (Stirling-PDF Integration)
-- Integrated document operations (merge, split, compress, convert) via optional [Stirling-PDF](https://github.com/Stirling-Tools/Stirling-PDF) backend.
+Nearly all document, PDF, image, audio, developer, security, and data tools run **100% locally inside your web browser** (WebAssembly, Canvas, `pdf-lib`, `pdf.js`, FFmpeg WASM, ONNX Web) with zero uploads and **no external Stirling-PDF container required**.
 
 ---
 
-## Design System & UI Components
+## Highlights & Signature Tools
 
-UTA is built with high-performance modern web design primitives:
-- **Aceternity UI Background Beams**: Dynamic animated particle canvas in the background.
-- **Aceternity UI Tabs**: Smooth Framer Motion tab transitions with active indicator animations.
-- **Aceternity UI File Upload**: Drag-and-drop zone with animated upload indicators.
-- **Aceternity UI Hover Border Gradient**: Ambient glowing gradients on interactive cards and buttons.
-- **Image Comparison Slider**: Side-by-side split comparison for background removal.
-- **Lucide Icons**: Crisp modern iconography across every action and status badge.
+### 1. Universal File Dropper (`Ctrl+O` / `⌘+O` or Drag & Drop)
+- Drop, pick, or paste (`Ctrl+V` / `⌘+V`) any file directly on the home screen.
+- Detects file formats locally via magic bytes & heuristics, then recommends matching tools and hands off the file in one click.
+- Instant `Ctrl+K` / `⌘+K` command palette search across all **551 tools** with OS-aware shortcut hints.
+
+### 2. AI Background Remover Studio (Hybrid Local + Server)
+- **Browser Private Mode (Default):** 100% local ONNX WASM/WebGPU segmentation (`IS-Net FP16`, `IS-Net Full`, `IS-Net Quantized`) — images never leave your device.
+- **Server Studio Mode:** Self-hosted ONNX backend presets (`isnet-general-use`, `birefnet-general-lite`, `u2net_human_seg`, `isnet-anime`, `u2net`), mask smoothing, and trimap **Hair & Fur Alpha Matting**.
+- **Interactive Erase / Restore Touch-Up Brush:** Native-resolution canvas editor with soft feathered brush, Original Ghost Hint overlay, 300% zoom/pan, 20-step Undo/Redo, backdrop preview swatches, and Before/After comparison slider.
+
+### 3. Complete In-Browser PDF Suite (61 Tools — No Stirling-PDF Needed)
+- Merge, split, extract, rotate, reorder, watermark, redact, compress, password-protect (`128-bit`), inspect metadata, convert PDF ↔ Images, and more — all powered locally by `pdf-lib`, locally staged `pdfjs-dist`, `fflate`, and `@pdfsmaller/pdf-encrypt-lite`.
+
+### 4. FFmpeg Audio Converter (100% In-Browser WASM)
+- Extract audio tracks from video (`MP4`, `MOV`, `MKV`, `WebM`, `AVI`) or convert between **MP3, WAV, AAC, FLAC, OGG, and M4A** with selectable bitrates (`128k`–`320k`) using locally bundled `@ffmpeg/ffmpeg` + `@ffmpeg/core` WebAssembly.
+
+### 5. Video & Audio Downloader (Server-Assisted `yt-dlp`)
+- Download multi-resolution MP4 videos (up to 4K) or 320kbps MP3 audio from YouTube, Vimeo, TikTok, and more via `yt-dlp` with Node.js challenge solving, task-isolated download directories, live progress polling, and automatic post-transfer file cleanup.
+
+### 6. 551 Total Tools Across 12 Categories
+- **Developer (91)** · **Images (86)** · **Utilities (79)** · **PDF (61)** · **Text (61)** · **Media (43)** · **Design (33)** · **Data (25)** · **Business (23)** · **Security (20)** · **Social (17)** · **Files (12)**
 
 ---
 
 ## Docker Deployment (Recommended)
 
-### Using Docker Compose
+Unified Tools builds as a single multi-stage Docker container serving the compiled React SPA (`serve` on port `3000`) and FastAPI backend (`uvicorn` on port `8000`).
 
-The application is packaged as a lightweight multi-stage Docker container containing both the React frontend (served via `serve`) and FastAPI backend (served via `uvicorn`).
+### Using Docker Compose
 
 ```yaml
 version: '3.8'
@@ -70,8 +54,8 @@ services:
       context: https://github.com/mikey2707/uta.git#main
       dockerfile: Dockerfile
     ports:
-      - "8010:8000"  # Backend API
-      - "3010:3000"  # Frontend Web App
+      - "8010:8000"  # Backend API (yt-dlp + Server Studio AI)
+      - "3010:3000"  # Frontend Web App (551 Local Tools)
     dns:
       - 8.8.8.8
       - 1.1.1.1
@@ -90,122 +74,109 @@ services:
       retries: 3
 ```
 
-> **Note on DNS**: The `dns: [8.8.8.8, 1.1.1.1]` configuration prevents `[Errno -3] Temporary failure in name resolution` when `yt-dlp` fetches remote video manifests from inside container bridge networks.
+> **Note on DNS**: `dns: [8.8.8.8, 1.1.1.1]` prevents `[Errno -3] Temporary failure in name resolution` when `yt-dlp` fetches remote video manifests inside container bridge networks.
 
-#### Start the Container
 ```bash
 docker compose up -d --build
 ```
 
-Access the frontend at `http://<your-server-ip>:3010` and backend at `http://<your-server-ip>:8010`.
+Access the frontend at `http://<your-server-ip>:3010` and backend API at `http://<your-server-ip>:8010`.
 
 ### Deploying via Portainer
-1. In Portainer, navigate to **Stacks** > **Add stack**.
-2. **Git Repository Method**:
+1. In Portainer, go to **Stacks** → **Add stack**.
+2. Choose **Git Repository**:
    - Repository URL: `https://github.com/mikey2707/uta.git`
-   - Repository reference: `refs/heads/main`
+   - Reference: `refs/heads/main`
    - Compose path: `docker-compose.yml`
-   - Click **Deploy the stack**.
-3. **Web Editor Method**:
-   - Paste the `docker-compose.yml` above into the web editor.
-   - Click **Deploy the stack**.
+3. Click **Deploy the stack**.
 
 ---
 
 ## Local Development Setup
 
 ### Prerequisites
-- **Node.js** (v18+ or v20+)
-- **Python** (v3.10+ or v3.11+)
-- **FFmpeg** installed and on system PATH
+- **Node.js** 22+
+- **Python** 3.11+ (or 3.12 with `uv`)
+- **FFmpeg** on system PATH (used by `yt-dlp` for merging video/audio streams)
 
-### 1. Backend Setup
+### 1. Backend
 ```bash
-# Navigate to backend directory
-cd backend
-
-# Create and activate virtual environment
-python -m venv venv
-# On Windows:
-.\venv\Scripts\activate
-# On Linux/macOS:
-source venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Start backend development server
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r backend/requirements.txt
+PYTHONPATH=backend .venv/bin/uvicorn backend.main:app --reload --port 8000
 ```
-Backend API will be running at `http://localhost:8000` (interactive Swagger docs at `http://localhost:8000/docs`).
 
-### 2. Frontend Setup
+### 2. Frontend
 ```bash
-# Navigate to frontend directory
 cd frontend
-
-# Install dependencies
-npm install
-
-# Start Vite dev server
+npm install --legacy-peer-deps
 npm run dev
 ```
-Frontend will be running at `http://localhost:3000` (or `http://localhost:5173`).
+
+Frontend runs at `http://localhost:3000` (with `/api/*` proxied to `http://localhost:8000`).
 
 ---
 
 ## Running Tests
 
-Run the backend unit test suite:
+### Frontend (Vitest — All 551 Tools + Universal File Dropper)
 ```bash
-cd backend
-pytest tests/test_main.py -v
+cd frontend
+npm test
+npm run typecheck
+npm run build
 ```
-All 10 tests verify:
-- Image conversion and WebP output
-- AI background removal transparency masks
-- YouTube video information querying and format parsing
-- YouTube audio extraction
-- Audio conversion transcoding
-- Clean directory and task isolation
+
+### Backend (Pytest)
+```bash
+PYTHONPATH=backend .venv/bin/pytest backend/tests/test_main.py -v
+```
 
 ---
 
 ## Project Structure
 
-```
+```text
 unified-tools-app/
 ├── backend/
-│   ├── main.py                  # FastAPI application & API endpoints
-│   ├── requirements.txt         # Python dependencies
-│   ├── cookies.txt              # YouTube visitor cookies for yt-dlp
+│   ├── main.py                        # FastAPI API (Server Studio rembg + yt-dlp)
+│   ├── requirements.txt               # Python dependencies
 │   └── tests/
-│       ├── test_main.py         # Comprehensive pytest unit tests
-│       └── bateman_test.png     # Test image asset
+│       ├── test_main.py               # Pytest API & background removal tests
+│       └── bateman_test.png           # Test image fixture
 ├── frontend/
+│   ├── public/                        # Purple favicon & touch icons (pdfjs/ staged at build)
+│   ├── scripts/
+│   │   └── stage-pdfjs-assets.mjs     # Copies pdf.js worker/cmaps/fonts locally
 │   ├── src/
-│   │   ├── components/
-│   │   │   ├── BackgroundRemover.tsx   # AI background remover tool
-│   │   │   ├── ImageConverter.tsx      # Image format/dimensions tool
-│   │   │   ├── VideoDownloader.tsx     # YouTube video & audio downloader
-│   │   │   ├── AudioConverter.tsx      # Multi-format audio converter
-│   │   │   ├── PDFTools.tsx            # Stirling-PDF document tool
-│   │   │   ├── ColorModeToggle.tsx     # Theme switcher
-│   │   │   └── ui/                     # Aceternity & Radix UI components
-│   │   ├── App.tsx                     # Main layout & tab router
-│   │   ├── index.css                   # Tailwind design tokens & themes
-│   │   └── lib/utils.ts                # Tailwind cn() utility
+│   │   ├── __tests__/all-tools.test.ts# Automated tests for all 551 tools & file dropper
+│   │   ├── components/                # Liquid Glass layout, TopBar, Sidebar, modals, pages
+│   │   ├── engines/                   # 28 client-side processing engines
+│   │   ├── features/
+│   │   │   ├── background-remover/    # AI Background Remover + Erase/Restore Brush Studio
+│   │   │   ├── video-downloader/      # yt-dlp multi-quality video/audio downloader
+│   │   │   ├── audio-converter/       # FFmpeg WebAssembly audio converter
+│   │   │   └── shared/                # Shared UI primitives, config, utilities
+│   │   ├── i18n/                      # Localization bundles & tool metadata
+│   │   ├── state/                     # Theme, favorites/recents, universal file handoff
+│   │   ├── styles/tokens.css          # Purple Liquid Glass design tokens
+│   │   ├── tools/                     # 551 registered tools across 12 categories
+│   │   ├── utils/                     # Router, OS shortcut detection, asset helpers
+│   │   └── App.tsx
 │   ├── package.json
-│   ├── tailwind.config.js              # Crimson color palette & animations
-│   └── vite.config.ts
-├── Dockerfile                   # Multi-stage production container build
-├── docker-compose.yml           # Production stack configuration
-├── start.sh                     # Container runtime entrypoint
+│   ├── vite.config.ts
+│   └── vitest.config.ts
+├── Dockerfile                         # Multi-stage Node 22 + Python 3.11 container
+├── docker-compose.yml                 # Production Compose stack
+├── start.sh                           # Container entrypoint
+├── THIRD_PARTY_LICENSES.md            # MIT license attributions
 └── README.md
 ```
 
 ---
 
-## License
+## Contact & License
 
-MIT License. Feel free to use and modify for personal or commercial projects.
+- **Email:** michaelchavezm@gmail.com
+- **Repository:** https://github.com/mikey2707/uta
+- **License:** MIT License (see [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) for third-party MIT attributions).

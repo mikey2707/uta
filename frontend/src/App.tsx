@@ -1,119 +1,427 @@
-import React from "react"
-import { motion } from "framer-motion"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { LocaleCode, ParsedRoute } from './types/tool';
+import { loadLocaleBundle, setLocale, useT } from './i18n';
 import {
-  Scissors,
-  FileImage,
-  Video,
-  Music,
-  FileText,
-  Sparkles,
-  Server,
-} from "lucide-react"
-import BackgroundRemover from "./components/BackgroundRemover"
-import ImageConverter from "./components/ImageConverter"
-import VideoDownloader from "./components/VideoDownloader"
-import AudioConverter from "./components/AudioConverter"
-import PDFTools from "./components/PDFTools"
-import ColorModeToggle from "./components/ColorModeToggle"
-import { Tabs, TabItem } from "./components/ui/tabs"
-import { BackgroundBeams } from "./components/ui/background-beams"
+  consumePendingHandoff,
+  createFileFromPastedText
+} from './state/file-handoff';
+import {
+  setSavedLocale,
+  usePreferences
+} from './state/preferences';
+import {
+  ensureAllBatchesRegistered,
+  getToolBySlug
+} from './tools/registry';
+import { isExtensionRuntime } from './utils/assets';
+import { buildHref, buildRoutePath, parseRoutePath } from './utils/router';
+import { AppLayout } from './components/layout/AppLayout';
+import { CommandPaletteDialog } from './components/modals/CommandPaletteDialog';
+import { UniversalFileDialog } from './components/modals/UniversalFileDialog';
+import { CategoryPage } from './components/pages/CategoryPage';
+import { ContactPage } from './components/pages/ContactPage';
+import { FavoritesPage } from './components/pages/FavoritesPage';
+import { HomePage } from './components/pages/HomePage';
+import { NotFoundPage } from './components/pages/NotFoundPage';
+import { PrivacyPage } from './components/pages/PrivacyPage';
+import { RecentPage } from './components/pages/RecentPage';
+import { SettingsPage } from './components/pages/SettingsPage';
+import { ToolShell, ToolTopBarHeader } from './components/shell/ToolShell';
 
-function App() {
-  const tabs: TabItem[] = [
-    {
-      title: "Background Remover",
-      value: "bg-remover",
-      icon: <Scissors className="w-4 h-4 text-red-500" />,
-      content: <BackgroundRemover />,
-    },
-    {
-      title: "Image Converter",
-      value: "image-converter",
-      icon: <FileImage className="w-4 h-4 text-rose-500" />,
-      content: <ImageConverter />,
-    },
-    {
-      title: "Video Downloader",
-      value: "video-downloader",
-      icon: <Video className="w-4 h-4 text-red-600" />,
-      badge: "Fixed",
-      content: <VideoDownloader />,
-    },
-    {
-      title: "Audio Converter",
-      value: "audio-converter",
-      icon: <Music className="w-4 h-4 text-orange-500" />,
-      badge: "New",
-      content: <AudioConverter />,
-    },
-    {
-      title: "PDF Suite",
-      value: "pdf-suite",
-      icon: <FileText className="w-4 h-4 text-red-500" />,
-      content: <PDFTools />,
-    },
-  ]
-
+function useHashMode(): boolean {
   return (
-    <div className="min-h-screen relative overflow-hidden bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex flex-col font-sans selection:bg-red-500/30 selection:text-red-200">
-      {/* Background Animated Beams */}
-      <BackgroundBeams />
-
-      {/* Floating Color Mode Toggle */}
-      <ColorModeToggle />
-
-      {/* Main Container */}
-      <div className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-12 flex flex-col">
-        {/* Header Hero */}
-        <header className="text-center space-y-4 mb-10">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.4 }}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs font-bold tracking-wide"
-          >
-            <Sparkles className="w-3.5 h-3.5 animate-pulse text-red-500" />
-            <span>UNIFIED TOOLS APP • v2.0</span>
-          </motion.div>
-
-          <motion.h1
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.1 }}
-            className="text-4xl sm:text-6xl font-black tracking-tight bg-gradient-to-r from-red-600 via-rose-600 to-amber-500 dark:from-red-400 dark:via-rose-400 dark:to-amber-400 bg-clip-text text-transparent"
-          >
-            Unified Tools
-          </motion.h1>
-
-          <motion.p
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.2 }}
-            className="text-base sm:text-lg text-zinc-600 dark:text-zinc-400 max-w-xl mx-auto"
-          >
-            High-performance media conversion, background removal, and video downloading
-            in a single unified container.
-          </motion.p>
-        </header>
-
-        {/* Dynamic Tool Tabs */}
-        <main className="flex-1 w-full">
-          <Tabs tabs={tabs} />
-        </main>
-
-        {/* Footer */}
-        <footer className="mt-16 pt-8 border-t border-zinc-200/60 dark:border-zinc-800/60 text-center text-xs text-zinc-500 dark:text-zinc-400 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <Server className="w-3.5 h-3.5 text-red-500" />
-            <span>Container Hosted on Mikey Infrastructure</span>
-          </div>
-          <div>
-            <span>Unified Tools • Aceternity UI & Componentry Powered</span>
-          </div>
-        </footer>
-      </div>
-    </div>
-  )
+    (typeof __BUILD_TARGET__ !== 'undefined' && __BUILD_TARGET__ === 'ext') ||
+    isExtensionRuntime()
+  );
 }
 
-export default App
+function readCurrentRawPath(hashMode: boolean): string {
+  if (typeof window === 'undefined') return '/';
+  if (hashMode) {
+    const hash = window.location.hash.replace(/^#/, '');
+    return hash.startsWith('/') ? hash : `/${hash}`;
+  }
+  return window.location.pathname || '/';
+}
+
+export default function App() {
+  const hashMode = useHashMode();
+  const { locale: savedLocale } = usePreferences();
+  const { t, toolMeta } = useT();
+
+  const [rawPath, setRawPath] = useState<string>(() => readCurrentRawPath(hashMode));
+  const [batchesVersion, setBatchesVersion] = useState(0);
+
+  const route: ParsedRoute = useMemo(
+    () => parseRoutePath(rawPath, savedLocale),
+    [rawPath, savedLocale]
+  );
+
+  // Sync explicit URL locale into preferences & DOM
+  useEffect(() => {
+    if (route.locale !== savedLocale) {
+      void setLocale(route.locale);
+    } else {
+      void loadLocaleBundle(route.locale);
+    }
+  }, [route.locale, savedLocale]);
+
+  // Register lazy tool batches
+  useEffect(() => {
+    void ensureAllBatchesRegistered().then(() => {
+      setBatchesVersion((v) => v + 1);
+    });
+  }, []);
+
+  // Navigation listener
+  useEffect(() => {
+    const onPopOrHash = () => {
+      setRawPath(readCurrentRawPath(hashMode));
+    };
+    window.addEventListener(hashMode ? 'hashchange' : 'popstate', onPopOrHash);
+    return () => {
+      window.removeEventListener(hashMode ? 'hashchange' : 'popstate', onPopOrHash);
+    };
+  }, [hashMode]);
+
+  const navigate = useCallback(
+    (canonicalPath: string, overrideLocale?: LocaleCode) => {
+      const targetLocale = overrideLocale ?? route.locale;
+      const targetPath = buildRoutePath(canonicalPath, targetLocale);
+
+      if (hashMode) {
+        const nextHash = buildHref(canonicalPath, targetLocale, true);
+        if (window.location.hash !== nextHash) {
+          window.location.hash = nextHash;
+        }
+        setRawPath(targetPath);
+      } else {
+        if (window.location.pathname !== targetPath || window.location.search) {
+          window.history.pushState(null, '', targetPath);
+        }
+        setRawPath(targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [hashMode, route.locale]
+  );
+
+  const handleChangeLocale = useCallback(
+    async (nextLocale: LocaleCode) => {
+      await loadLocaleBundle(nextLocale);
+      setSavedLocale(nextLocale);
+      navigate(rawPath, nextLocale);
+    },
+    [navigate, rawPath]
+  );
+
+  // Modals & Universal File Router state
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [fileDialogOpen, setFileDialogOpen] = useState(false);
+  const [routedFile, setRoutedFile] = useState<File | null>(null);
+  const [routedSource, setRoutedSource] = useState<'drop' | 'pick' | 'paste'>('pick');
+  const [fileNotice, setFileNotice] = useState<string | null>(null);
+  const [globalDragOver, setGlobalDragOver] = useState(false);
+  const [toolHeaderActions, setToolHeaderActions] = useState<ReactNode>(null);
+
+  const hiddenFileInputRef = useRef<HTMLInputElement>(null);
+
+  const openFileInRouter = useCallback(
+    (file: File, source: 'drop' | 'pick' | 'paste') => {
+      setFileNotice(null);
+      setRoutedFile(file);
+      setRoutedSource(source);
+      setFileDialogOpen(true);
+    },
+    []
+  );
+
+  const triggerClipboardPaste = useCallback(async () => {
+    try {
+      const text = await navigator.clipboard?.readText?.();
+      if (text && text.trim().length > 0) {
+        const { file } = createFileFromPastedText(text);
+        openFileInRouter(file, 'paste');
+        return;
+      }
+    } catch {
+      // Clipboard API requires gesture/permission in some contexts
+    }
+    setRoutedFile(null);
+    setRoutedSource('paste');
+    setFileNotice(t('dialogs.universalFile.pasteEmpty'));
+    setFileDialogOpen(true);
+  }, [openFileInRouter, t]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+O
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const isMod = e.metaKey || e.ctrlKey;
+      if (!isMod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+      } else if (key === 'o') {
+        e.preventDefault();
+        setRoutedFile(null);
+        setFileNotice(null);
+        setFileDialogOpen(true);
+      }
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const files = e.clipboardData?.files;
+      if (files && files.length > 0) {
+        e.preventDefault();
+        openFileInRouter(files[0], 'paste');
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain');
+      if (text && text.trim().length > 0) {
+        e.preventDefault();
+        const { file } = createFileFromPastedText(text);
+        openFileInRouter(file, 'paste');
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [openFileInRouter]);
+
+  // Global drag-and-drop overlay when dragging files from OS
+  useEffect(() => {
+    let dragCounter = 0;
+
+    const hasFiles = (dt: DataTransfer | null) =>
+      Boolean(dt && Array.from(dt.types || []).includes('Files'));
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragCounter++;
+      setGlobalDragOver(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+    };
+
+    const onDragLeave = () => {
+      if (dragCounter > 0) dragCounter--;
+      if (dragCounter === 0) setGlobalDragOver(false);
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragCounter = 0;
+      setGlobalDragOver(false);
+      const dropped = e.dataTransfer?.files?.[0];
+      if (dropped) {
+        openFileInRouter(dropped, 'drop');
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [openFileInRouter]);
+
+  // Active tool lookup & handoff consumption
+  const activeTool = useMemo(() => {
+    if (route.kind !== 'tool') return undefined;
+    void batchesVersion;
+    return getToolBySlug(route.slug);
+  }, [route, batchesVersion]);
+
+  const [handoffFile, setHandoffFile] = useState<File | null>(null);
+
+  useEffect(() => {
+    if (route.kind === 'tool') {
+      const payload = consumePendingHandoff(route.slug);
+      setHandoffFile(payload ? payload.file : null);
+    } else {
+      setHandoffFile(null);
+      setToolHeaderActions(null);
+    }
+  }, [route]);
+
+  // View label & document.title
+  const viewLabel = useMemo(() => {
+    switch (route.kind) {
+      case 'home':
+        return t('topBar.dashboard');
+      case 'category':
+        return t(`categories.${route.category}.name`).toUpperCase();
+      case 'recent':
+        return t('nav.recent').toUpperCase();
+      case 'favorites':
+        return t('nav.favorites').toUpperCase();
+      case 'contact':
+        return t('nav.contact').toUpperCase();
+      case 'privacy':
+        return t('nav.privacy').toUpperCase();
+      case 'settings':
+        return t('nav.settings').toUpperCase();
+      case 'tool':
+        return toolMeta(route.slug).name.toUpperCase();
+      case 'not-found':
+        return '404';
+    }
+  }, [route, t, toolMeta]);
+
+  useEffect(() => {
+    if (route.kind === 'home') {
+      document.title = 'Unified Tools — 540+ Privacy-First Browser Tools';
+    } else if (route.kind === 'tool') {
+      document.title = `${toolMeta(route.slug).name} — Unified Tools`;
+    } else if (route.kind === 'category') {
+      document.title = `${t(`categories.${route.category}.name`)} — Unified Tools`;
+    } else if (route.kind !== 'not-found') {
+      document.title = `${t(`nav.${route.kind}`)} — Unified Tools`;
+    } else {
+      document.title = `404 — Unified Tools`;
+    }
+  }, [route, t, toolMeta]);
+
+  const renderPage = () => {
+    switch (route.kind) {
+      case 'home':
+        return (
+          <HomePage
+            onNavigate={navigate}
+            onFilePicked={openFileInRouter}
+            onTriggerPaste={() => void triggerClipboardPaste()}
+          />
+        );
+      case 'category':
+        return <CategoryPage category={route.category} onNavigate={navigate} />;
+      case 'recent':
+        return <RecentPage onNavigate={navigate} />;
+      case 'favorites':
+        return <FavoritesPage onNavigate={navigate} />;
+      case 'contact':
+        return <ContactPage />;
+      case 'privacy':
+        return <PrivacyPage onNavigate={navigate} />;
+      case 'settings':
+        return (
+          <SettingsPage
+            onChangeLocale={(loc) => void handleChangeLocale(loc)}
+          />
+        );
+      case 'tool':
+        if (activeTool) {
+          return (
+            <ToolShell
+              tool={activeTool}
+              initialFile={handoffFile}
+              onClearInitialFile={() => setHandoffFile(null)}
+              onNavigate={navigate}
+              onHeaderActionsChange={setToolHeaderActions}
+            />
+          );
+        }
+        return (
+          <NotFoundPage
+            missingPath={`/tools/${route.slug}/`}
+            onNavigate={navigate}
+            onOpenSearch={() => setCommandOpen(true)}
+          />
+        );
+      case 'not-found':
+        return (
+          <NotFoundPage
+            missingPath={route.path}
+            onNavigate={navigate}
+            onOpenSearch={() => setCommandOpen(true)}
+          />
+        );
+    }
+  };
+
+  return (
+    <>
+      <input
+        ref={hiddenFileInputRef}
+        type="file"
+        className="sr-only"
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          if (picked) openFileInRouter(picked, 'pick');
+          e.target.value = '';
+        }}
+      />
+
+      <AppLayout
+        route={route}
+        viewLabel={viewLabel}
+        toolHeaderSlot={
+          route.kind === 'tool' && activeTool ? (
+            <ToolTopBarHeader tool={activeTool} onNavigate={navigate} />
+          ) : undefined
+        }
+        toolActionsSlot={
+          route.kind === 'tool' && activeTool ? toolHeaderActions : undefined
+        }
+        hideFooter={route.kind === 'tool' && Boolean(activeTool)}
+        onNavigate={navigate}
+        onChangeLocale={(loc) => void handleChangeLocale(loc)}
+        onOpenCommandPalette={() => setCommandOpen(true)}
+        onOpenFilePicker={() => hiddenFileInputRef.current?.click()}
+        onTriggerPaste={() => void triggerClipboardPaste()}
+      >
+        {renderPage()}
+      </AppLayout>
+
+      <CommandPaletteDialog
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        onNavigate={navigate}
+      />
+
+      <UniversalFileDialog
+        open={fileDialogOpen}
+        file={routedFile}
+        source={routedSource}
+        notice={fileNotice}
+        onClose={() => setFileDialogOpen(false)}
+        onSelectFile={openFileInRouter}
+        onNavigate={navigate}
+      />
+
+      {globalDragOver && (
+        <div className="jk-global-drop-overlay">
+          <div className="text-center space-y-2 p-6 bg-white border-2 border-[#111111] rounded-xl shadow-[6px_6px_0_#111111]">
+            <div className="text-2xl font-black uppercase">{t('home.dropTitle')}</div>
+            <div className="text-sm font-bold">{t('home.dropSubtitle')}</div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

@@ -5,19 +5,17 @@ from starlette.background import BackgroundTask
 import uvicorn
 import os
 import uuid
-import subprocess
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 import asyncio
 import time
 import shutil
 import threading
-import requests
 import ipaddress
 import re
 import socket
-from urllib.parse import urljoin, urlparse
-from PIL import Image, ImageFilter, ImageOps
+from urllib.parse import urlparse
+from PIL import Image, ImageOps
 import yt_dlp
 import logging
 import traceback
@@ -54,11 +52,6 @@ def get_rembg_session(model_name: str):
             logger.info(f"Initializing rembg ONNX session for model: {resolved_model}")
             _rembg_sessions[resolved_model] = new_session(resolved_model)
         return _rembg_sessions[resolved_model], resolved_model
-
-STIRLING_PDF_URL = os.getenv("STIRLING_PDF_URL")
-
-def get_stirling_headers():
-    return {}
 
 app = FastAPI(title="Unified Tools API")
 
@@ -137,179 +130,6 @@ def validate_external_media_url(raw_url: str) -> str:
 @app.get("/")
 async def health_check():
     return {"status": "ok", "service": "Unified Tools API"}
-
-@app.post("/api/pdf/merge")
-def merge_pdfs(files: List[UploadFile] = File(...)):
-    if not STIRLING_PDF_URL:
-        raise HTTPException(status_code=501, detail="Stirling-PDF service not configured")
-    try:
-        # Save uploaded files
-        saved_files = []
-        for file in files:
-            safe_name = sanitize_filename(file.filename, "document.pdf")
-            file_path = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-            with open(file_path, "wb") as buffer:
-                shutil.copyfileobj(file.file, buffer)
-            saved_files.append(("fileInput", open(file_path, "rb")))
-
-        # Call Stirling-PDF merge endpoint
-        response = requests.post(
-            urljoin(STIRLING_PDF_URL, "/merge-pdfs"),
-            headers=get_stirling_headers(),
-            files=saved_files
-        )
-
-        if response.status_code != 200:
-            raise HTTPException(status_code=response.status_code, detail="Failed to merge PDFs")
-
-        # Save the merged PDF
-        output_filename = "merged.pdf"
-        output_path = OUTPUT_DIR / output_filename
-        with open(output_path, "wb") as f:
-            f.write(response.content)
-
-        # Clean up saved files
-        for _, file in saved_files:
-            file.close()
-        for file in saved_files:
-            (UPLOAD_DIR / Path(file[1].name).name).unlink()
-
-        return {
-            "filename": output_filename,
-            "url": f"/api/download/{output_filename}"
-        }
-
-    except Exception as e:
-        logger.error(f"Error in merge_pdfs: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/pdf/split")
-def split_pdf(
-    file: UploadFile = File(...),
-    split_type: str = Form(...),  # 'ranges', 'pages', or 'interval'
-    split_value: str = Form(...)  # e.g., "1-3,4-6" or "2" (every 2 pages)
-):
-    if not STIRLING_PDF_URL:
-        raise HTTPException(status_code=501, detail="Stirling-PDF service not configured")
-    try:
-        # Save uploaded file
-        safe_name = sanitize_filename(file.filename, "document.pdf")
-        file_path = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        # Call Stirling-PDF split endpoint
-        files = {"fileInput": open(file_path, "rb")}
-        data = {
-            "splitType": split_type,
-            "splitValue": split_value
-        }
-
-        response = requests.post(
-            urljoin(STIRLING_PDF_URL, "/split-pdf"),
-            headers=get_stirling_headers(),
-            files=files,
-            data=data
-        )
-
-        if response.status_code != 200:
-            raise HTTPException(status_code=response.status_code, detail="Failed to split PDF")
-
-        # Handle multiple output files (Stirling returns a zip file)
-        output_filename = f"split_{Path(safe_name).stem}.zip"
-        output_path = OUTPUT_DIR / output_filename
-        with open(output_path, "wb") as f:
-            f.write(response.content)
-
-        # Clean up
-        files["fileInput"].close()
-        file_path.unlink()
-
-        return {
-            "filename": output_filename,
-            "url": f"/api/download/{output_filename}"
-        }
-
-    except Exception as e:
-        logger.error(f"Error in split_pdf: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/pdf/add-watermark")
-def add_watermark(
-    file: UploadFile = File(...),
-    watermark_type: str = Form(...),  # 'text' or 'image'
-    watermark_text: str = Form(None),
-    font_size: int = Form(30),
-    rotation: int = Form(0),
-    opacity: float = Form(0.5),
-    width_spacer: int = Form(50),
-    height_spacer: int = Form(50),
-    watermark_image: UploadFile = File(None)
-):
-    if not STIRLING_PDF_URL:
-        raise HTTPException(status_code=501, detail="Stirling-PDF service not configured")
-    try:
-        # Save uploaded PDF
-        safe_pdf_name = sanitize_filename(file.filename, "document.pdf")
-        pdf_path = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}_{safe_pdf_name}"
-        with open(pdf_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        files = {"fileInput": open(pdf_path, "rb")}
-        data = {
-            "watermarkType": watermark_type,
-            "fontSize": str(font_size),
-            "rotation": str(rotation),
-            "opacity": str(opacity),
-            "widthSpacer": str(width_spacer),
-            "heightSpacer": str(height_spacer)
-        }
-
-        if watermark_type == "text":
-            if not watermark_text:
-                raise HTTPException(status_code=400, detail="Watermark text is required")
-            data["watermarkText"] = watermark_text
-        elif watermark_type == "image":
-            if not watermark_image:
-                raise HTTPException(status_code=400, detail="Watermark image is required")
-            # Save watermark image
-            safe_wm_name = sanitize_filename(watermark_image.filename, "watermark.png")
-            watermark_path = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}_{safe_wm_name}"
-            with open(watermark_path, "wb") as buffer:
-                shutil.copyfileobj(watermark_image.file, buffer)
-            files["watermarkImage"] = open(watermark_path, "rb")
-
-        response = requests.post(
-            urljoin(STIRLING_PDF_URL, "/add-watermark"),
-            headers=get_stirling_headers(),
-            files=files,
-            data=data
-        )
-
-        if response.status_code != 200:
-            raise HTTPException(status_code=response.status_code, detail="Failed to add watermark")
-
-        # Save the watermarked PDF
-        output_filename = f"watermarked_{Path(safe_pdf_name).stem}.pdf"
-        output_path = OUTPUT_DIR / output_filename
-        with open(output_path, "wb") as f:
-            f.write(response.content)
-
-        # Clean up
-        files["fileInput"].close()
-        pdf_path.unlink()
-        if watermark_type == "image":
-            files["watermarkImage"].close()
-            watermark_path.unlink()
-
-        return {
-            "filename": output_filename,
-            "url": f"/api/download/{output_filename}"
-        }
-
-    except Exception as e:
-        logger.error(f"Error in add_watermark: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 # Create necessary directories
 UPLOAD_DIR = Path("uploads")
@@ -488,125 +308,6 @@ async def remove_background_handler(
         return {"message": "Background removal processed", "files": output_files}
     except Exception as e:
         logger.error(f"Error in remove_background: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/convert-image")
-async def convert_image(
-    files: List[UploadFile] = File(...),
-    format: str = Form(...),
-    width: Optional[int] = Form(None),
-    height: Optional[int] = Form(None),
-    quality: int = Form(90),
-    maintain_aspect_ratio: bool = Form(True),
-    strip_metadata: bool = Form(True),
-    filter_type: str = Form("none"),
-    rotation: int = Form(0)
-):
-    try:
-        logger.info(f"Converting images. Format: {format}, Width: {width}, Height: {height}, Quality: {quality}, MaintainRatio: {maintain_aspect_ratio}, Strip: {strip_metadata}, Filter: {filter_type}, Rotation: {rotation}")
-        output_files = []
-        
-        for file in files:
-            safe_name = sanitize_filename(file.filename, "image.png")
-            file_path = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-            try:
-                # Save uploaded file
-                with open(file_path, "wb") as buffer:
-                    shutil.copyfileobj(file.file, buffer)
-                
-                logger.info(f"File saved to {file_path}")
-                
-                # Perform image loading, resizing, and saving in a threadpool to prevent blocking the event loop
-                def process_conversion(fp, out_p, fmt, w, h, qual, maintain_ratio, strip_meta, filt, rot):
-                    with Image.open(fp) as img:
-                        logger.info(f"Original image size: {img.size}")
-                        
-                        # Handle rotation
-                        if rot != 0:
-                            # Pillow rotates counter-clockwise, so negative rot for clockwise
-                            img = img.rotate(-rot, expand=True)
-                        
-                        # Handle filters
-                        if filt == "grayscale":
-                            img = ImageOps.grayscale(img)
-                        elif filt == "blur":
-                            # Convert to RGB before blurring if it has a palette to avoid errors
-                            if img.mode == 'P':
-                                img = img.convert('RGB')
-                            img = img.filter(ImageFilter.GaussianBlur(2))
-                        
-                        # Strip metadata (by just not passing the info dict when saving, but we can explicitly clear it)
-                        if strip_meta:
-                            img.info.pop('exif', None)
-                        else:
-                            # retain exif if possible, though Pillow loses it by default unless explicitly saved
-                            pass
-                            
-                        # Resize
-                        if w or h:
-                            if maintain_ratio:
-                                # Provide the box it should fit into
-                                target_w = w if w else img.width
-                                target_h = h if h else img.height
-                                img.thumbnail((target_w, target_h), Image.Resampling.LANCZOS)
-                                logger.info(f"Resized (thumbnail) to: {img.size}")
-                            else:
-                                target_w = w if w else img.width
-                                target_h = h if h else img.height
-                                img = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
-                                logger.info(f"Resized (absolute) to: {img.size}")
-                        
-                        format_upper = fmt.upper()
-                        save_kwargs = {}
-                        
-                        if format_upper == 'JPG':
-                            format_upper = 'JPEG'
-                        
-                        # Strip EXIF info properly if explicitly requested, else attempt to keep it
-                        if not strip_meta and 'exif' in img.info:
-                            save_kwargs['exif'] = img.info['exif']
-                            
-                        if format_upper == 'PNG':
-                            save_kwargs['optimize'] = True
-                        elif format_upper == 'JPEG':
-                            if img.mode in ('RGBA', 'P', 'LA'):
-                                img = img.convert('RGB')
-                            save_kwargs['quality'] = qual
-                            save_kwargs['optimize'] = True
-                        elif format_upper == 'WEBP':
-                            save_kwargs['quality'] = qual
-                            save_kwargs['method'] = 6
-                        elif format_upper == 'ICO':
-                            # ICO format requires specific icon sizes, but Pillow handles a lot automatically.
-                            # ensure it's RGBA or RGB
-                            if img.mode not in ('RGBA', 'RGB'):
-                                img = img.convert('RGBA')
-                        
-                        logger.info(f"Saving as {format_upper} to {out_p}")
-                        img.save(str(out_p), format=format_upper, **save_kwargs)
-                        logger.info("Save completed")
-
-                safe_ext = re.sub(r'[^a-z0-9]', '', format.lower()) or 'png'
-                output_filename = f"converted_{Path(safe_name).stem}.{safe_ext}"
-                output_path = OUTPUT_DIR / output_filename
-                
-                await run_in_threadpool(process_conversion, file_path, output_path, format, width, height, quality, maintain_aspect_ratio, strip_metadata, filter_type, rotation)
-                
-                output_files.append({
-                    "filename": output_filename,
-                    "url": f"/api/download/{output_filename}"
-                })
-            finally:
-                # Always clean up the uploaded temporary source file
-                try:
-                    if file_path.exists():
-                        file_path.unlink()
-                except Exception as ex:
-                    logger.warning(f"Failed to delete temp upload {file_path}: {ex}")
-        
-        return {"message": "Image conversion processed", "files": output_files}
-    except Exception as e:
-        logger.error(f"Error in convert_image: {str(e)}\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # In-memory storage for isolated download tasks
@@ -1055,59 +756,6 @@ async def download_video(
         raise
     except Exception as e:
         logger.error(f"Error in download_video: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/convert-audio")
-async def convert_audio(
-    file: UploadFile = File(...),
-    output_format: str = Form("mp3"),
-    bitrate: str = Form("320k")
-):
-    """Extract or convert audio from uploaded audio/video files using FFmpeg."""
-    try:
-        safe_fmt = output_format.lower().strip().replace(".", "")
-        if safe_fmt not in ["mp3", "wav", "aac", "flac", "ogg", "m4a"]:
-            safe_fmt = "mp3"
-
-        safe_bitrate = bitrate.lower().strip()
-        if safe_bitrate not in ("64k", "96k", "128k", "160k", "192k", "256k", "320k"):
-            safe_bitrate = "320k"
-
-        safe_src_name = sanitize_filename(file.filename, "audio.wav")
-        file_id = uuid.uuid4().hex[:8]
-        src_path = UPLOAD_DIR / f"audio_src_{file_id}_{safe_src_name}"
-        with open(src_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        out_stem = Path(safe_src_name).stem
-        out_filename = f"converted_{out_stem}_{file_id}.{safe_fmt}"
-        out_path = OUTPUT_DIR / out_filename
-
-        def _ffmpeg_process():
-            cmd = [
-                "ffmpeg", "-y", "-i", str(src_path),
-                "-vn", "-b:a", safe_bitrate, str(out_path)
-            ]
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if res.returncode != 0:
-                logger.error(f"FFmpeg failed: {res.stderr.decode('utf-8', errors='ignore')}")
-                raise Exception("Audio conversion failed")
-
-        await run_in_threadpool(_ffmpeg_process)
-
-        try:
-            if src_path.exists():
-                src_path.unlink()
-        except Exception as ex:
-            logger.warning(f"Failed to remove temp audio source: {ex}")
-
-        return {
-            "message": "Audio converted successfully",
-            "filename": out_filename,
-            "url": f"/api/download/{out_filename}"
-        }
-    except Exception as e:
-        logger.error(f"Error in convert_audio: {str(e)}\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=str(e))
 
 def cleanup_after_transfer(path: Path, task_id: Optional[str] = None):
