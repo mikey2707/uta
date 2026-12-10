@@ -121,7 +121,6 @@ export default function App() {
   const [routedFile, setRoutedFile] = useState<File | null>(null);
   const [routedSource, setRoutedSource] = useState<'drop' | 'pick' | 'paste'>('pick');
   const [fileNotice, setFileNotice] = useState<string | null>(null);
-  const [globalDragOver, setGlobalDragOver] = useState(false);
   const [toolHeaderActions, setToolHeaderActions] = useState<ReactNode>(null);
 
   const hiddenFileInputRef = useRef<HTMLInputElement>(null);
@@ -202,52 +201,21 @@ export default function App() {
     };
   }, [openFileInRouter]);
 
-  // Global drag-and-drop overlay when dragging files from OS
+  // Prevent browser from navigating away if a file is dropped outside a dropzone,
+  // while keeping file dropping scoped strictly to the "Drop Anything" box or active tool dropzones.
   useEffect(() => {
-    let dragCounter = 0;
-
-    const hasFiles = (dt: DataTransfer | null) =>
-      Boolean(dt && Array.from(dt.types || []).includes('Files'));
-
-    const onDragEnter = (e: DragEvent) => {
-      if (!hasFiles(e.dataTransfer)) return;
-      e.preventDefault();
-      dragCounter++;
-      setGlobalDragOver(true);
-    };
-
-    const onDragOver = (e: DragEvent) => {
-      if (!hasFiles(e.dataTransfer)) return;
-      e.preventDefault();
-    };
-
-    const onDragLeave = () => {
-      if (dragCounter > 0) dragCounter--;
-      if (dragCounter === 0) setGlobalDragOver(false);
-    };
-
-    const onDrop = (e: DragEvent) => {
-      if (!hasFiles(e.dataTransfer)) return;
-      e.preventDefault();
-      dragCounter = 0;
-      setGlobalDragOver(false);
-      const dropped = e.dataTransfer?.files?.[0];
-      if (dropped) {
-        openFileInRouter(dropped, 'drop');
+    const preventDefaultDrop = (e: DragEvent) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        e.preventDefault();
       }
     };
-
-    window.addEventListener('dragenter', onDragEnter);
-    window.addEventListener('dragover', onDragOver);
-    window.addEventListener('dragleave', onDragLeave);
-    window.addEventListener('drop', onDrop);
+    window.addEventListener('dragover', preventDefaultDrop);
+    window.addEventListener('drop', preventDefaultDrop);
     return () => {
-      window.removeEventListener('dragenter', onDragEnter);
-      window.removeEventListener('dragover', onDragOver);
-      window.removeEventListener('dragleave', onDragLeave);
-      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('dragover', preventDefaultDrop);
+      window.removeEventListener('drop', preventDefaultDrop);
     };
-  }, [openFileInRouter]);
+  }, []);
 
   // Active tool lookup & handoff consumption
   const activeTool = useMemo(() => {
@@ -413,15 +381,6 @@ export default function App() {
         onSelectFile={openFileInRouter}
         onNavigate={navigate}
       />
-
-      {globalDragOver && (
-        <div className="jk-global-drop-overlay">
-          <div className="text-center space-y-2 p-6 bg-white border-2 border-[#111111] rounded-xl shadow-[6px_6px_0_#111111]">
-            <div className="text-2xl font-black uppercase">{t('home.dropTitle')}</div>
-            <div className="text-sm font-bold">{t('home.dropSubtitle')}</div>
-          </div>
-        </div>
-      )}
     </>
   );
 }

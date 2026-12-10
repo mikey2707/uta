@@ -115,11 +115,13 @@ export function HomePage({
           }}
           onDragOver={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             setDragOver(true);
           }}
           onDragLeave={() => setDragOver(false)}
           onDrop={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             setDragOver(false);
             const dropped = e.dataTransfer.files?.[0];
             if (dropped) onFilePicked(dropped, 'drop');
