@@ -1,7 +1,8 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
+from collections import defaultdict, deque
 import uvicorn
 import os
 import uuid
@@ -15,8 +16,14 @@ import ipaddress
 import re
 import socket
 from urllib.parse import urlparse
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 import yt_dlp
+
+# Prevent Pillow decompression bomb DoS attacks (cap at 40 megapixels)
+Image.MAX_IMAGE_PIXELS = 40_000_000
+MAX_UPLOAD_FILES = 20
+MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024  # 25 MB per image
+MAX_URL_LENGTH = 2048
 import logging
 import traceback
 from threading import Lock
@@ -56,6 +63,40 @@ def get_rembg_session(model_name: str):
 app = FastAPI(title="Unified Tools API")
 
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-site")
+    return response
+
+
+# Lightweight in-memory sliding-window rate limiter per client IP
+_rate_limit_buckets: Dict[str, deque] = defaultdict(deque)
+_rate_limit_lock = Lock()
+
+
+def enforce_rate_limit(request: Request, bucket: str, max_requests: int = 30, window_seconds: int = 60) -> None:
+    if os.getenv("DISABLE_RATE_LIMIT", "").lower() == "true":
+        return
+    client_ip = request.client.host if request.client else "unknown"
+    key = f"{bucket}:{client_ip}"
+    now = time.time()
+    with _rate_limit_lock:
+        q = _rate_limit_buckets[key]
+        while q and now - q[0] > window_seconds:
+            q.popleft()
+        if len(q) >= max_requests:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please wait a moment and try again.",
+            )
+        q.append(now)
+
+
 # Configure CORS
 _extra_cors = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
@@ -73,14 +114,14 @@ app.add_middleware(
 )
 
 def sanitize_filename(filename: Optional[str], fallback: str = "upload.bin") -> str:
-    """Strip directory components and dangerous characters to prevent path traversal."""
+    """Strip directory components, glob wildcards, and dangerous characters to prevent path traversal."""
     if not filename:
         return fallback
     name = Path(filename).name.strip()
-    name = re.sub(r'[\x00-\x1f/\\]', '_', name)
-    if name in ("", ".", ".."):
+    name = re.sub(r'[\x00-\x1f/\\*?\[\]]', '_', name)
+    if name in ("", ".", "..") or name.startswith("."):
         return fallback
-    return name
+    return name[:180]
 
 def sanitize_task_id(task_id: Optional[str]) -> str:
     """Ensure task_id contains only safe alphanumeric, dash, or underscore characters."""
@@ -89,32 +130,61 @@ def sanitize_task_id(task_id: Optional[str]) -> str:
     cleaned = re.sub(r'[^a-zA-Z0-9_-]', '', task_id)[:64]
     return cleaned or uuid.uuid4().hex[:12]
 
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+        ip_obj = ip_obj.ipv4_mapped
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+def is_tiktok_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host == "tiktok.com" or host.endswith(".tiktok.com")
+
 def validate_external_media_url(raw_url: str) -> str:
     """Validate that a media URL is public HTTP/HTTPS and does not target private/loopback SSRF hosts."""
     if not raw_url or not isinstance(raw_url, str):
         raise HTTPException(status_code=400, detail="Invalid URL")
     url = raw_url.strip()
+    if len(url) > MAX_URL_LENGTH:
+        raise HTTPException(status_code=400, detail="URL is too long")
+    if url.startswith("-") or any(ord(c) < 32 for c in url):
+        raise HTTPException(status_code=400, detail="Invalid characters in URL")
+
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(status_code=400, detail="Only valid http:// or https:// URLs are allowed")
+    if parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="URLs containing embedded credentials are not allowed")
+    if parsed.port not in (None, 80, 443):
+        raise HTTPException(status_code=400, detail="Only standard HTTP/HTTPS ports (80, 443) are allowed")
 
-    hostname = parsed.hostname.lower().strip()
-    if hostname in ("localhost", "0.0.0.0") or hostname.endswith((".local", ".internal", ".lan", ".home")):
+    hostname = parsed.hostname.lower().strip().rstrip(".")
+    if (
+        hostname in ("localhost", "0.0.0.0", "metadata.google.internal", "169.254.169.254")
+        or hostname.endswith((".local", ".internal", ".lan", ".home", ".localhost"))
+    ):
         raise HTTPException(status_code=400, detail="Internal or local network URLs are not allowed")
+
+    # Direct IP literal check (handles IPv4, IPv6, and IPv6-mapped IPv4)
+    try:
+        literal_ip = ipaddress.ip_address(hostname.strip("[]"))
+        if _is_forbidden_ip(literal_ip):
+            raise HTTPException(status_code=400, detail="URLs resolving to private or internal IPs are not allowed")
+    except ValueError:
+        pass
 
     try:
         addr_info = socket.getaddrinfo(hostname, None)
         for item in addr_info:
             ip_str = item[4][0]
             ip_obj = ipaddress.ip_address(ip_str)
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_multicast
-                or ip_obj.is_reserved
-                or ip_obj.is_unspecified
-            ):
+            if _is_forbidden_ip(ip_obj):
                 raise HTTPException(status_code=400, detail="URLs resolving to private or internal IPs are not allowed")
     except HTTPException:
         raise
@@ -212,6 +282,7 @@ def _parse_bgcolor(bgcolor: Optional[str]) -> Optional[tuple]:
 
 @app.post("/api/remove-background")
 async def remove_background_handler(
+    request: Request,
     files: List[UploadFile] = File(...),
     model: str = Form(DEFAULT_REMBG_MODEL),
     alpha_matting: bool = Form(False),
@@ -221,6 +292,12 @@ async def remove_background_handler(
     post_process_mask: bool = Form(True),
     bgcolor: Optional[str] = Form(None),
 ):
+    enforce_rate_limit(request, "remove-bg", max_requests=30, window_seconds=60)
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Maximum {MAX_UPLOAD_FILES} files allowed per request.",
+        )
     try:
         fg_thresh = max(1, min(255, int(alpha_matting_foreground_threshold)))
         bg_thresh = max(0, min(254, int(alpha_matting_background_threshold)))
@@ -234,56 +311,73 @@ async def remove_background_handler(
             safe_name = sanitize_filename(file.filename, "image.png")
             file_path = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}_{safe_name}"
             try:
-                # Save uploaded file
+                # Stream upload in chunks and enforce max file size to prevent disk exhaustion DoS
+                bytes_written = 0
                 with open(file_path, "wb") as buffer:
-                    shutil.copyfileobj(file.file, buffer)
+                    while True:
+                        chunk = await file.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        bytes_written += len(chunk)
+                        if bytes_written > MAX_UPLOAD_FILE_BYTES:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"File exceeds maximum allowed size of {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB.",
+                            )
+                        buffer.write(chunk)
 
                 # Process image in a separate thread to avoid blocking the FastAPI event loop
                 def process_image(fp, out_p):
                     session, resolved_model = get_rembg_session(model)
-                    with Image.open(fp) as raw_image:
-                        logger.info(
-                            f"Input image format: {raw_image.format}, mode: {raw_image.mode}, "
-                            f"model: {resolved_model}, alpha_matting: {alpha_matting}, "
-                            f"post_process_mask: {post_process_mask}"
-                        )
-                        input_image = ImageOps.exif_transpose(raw_image)
-                        remove_kwargs: Dict[str, Any] = {
-                            "session": session,
-                            "post_process_mask": post_process_mask,
-                        }
-                        if parsed_bgcolor is not None:
-                            remove_kwargs["bgcolor"] = parsed_bgcolor
+                    try:
+                        with Image.open(fp) as raw_image:
+                            logger.info(
+                                f"Input image format: {raw_image.format}, mode: {raw_image.mode}, "
+                                f"model: {resolved_model}, alpha_matting: {alpha_matting}, "
+                                f"post_process_mask: {post_process_mask}"
+                            )
+                            input_image = ImageOps.exif_transpose(raw_image)
+                            remove_kwargs: Dict[str, Any] = {
+                                "session": session,
+                                "post_process_mask": post_process_mask,
+                            }
+                            if parsed_bgcolor is not None:
+                                remove_kwargs["bgcolor"] = parsed_bgcolor
 
-                        if alpha_matting:
-                            try:
-                                result = remove(
-                                    input_image,
-                                    alpha_matting=True,
-                                    alpha_matting_foreground_threshold=fg_thresh,
-                                    alpha_matting_background_threshold=bg_thresh,
-                                    alpha_matting_erode_size=erode_sz,
-                                    **remove_kwargs,
-                                )
-                            except Exception as mat_err:
-                                logger.warning(
-                                    f"Alpha matting fallback triggered ({mat_err}); retrying with standard mask."
-                                )
+                            if alpha_matting:
+                                try:
+                                    result = remove(
+                                        input_image,
+                                        alpha_matting=True,
+                                        alpha_matting_foreground_threshold=fg_thresh,
+                                        alpha_matting_background_threshold=bg_thresh,
+                                        alpha_matting_erode_size=erode_sz,
+                                        **remove_kwargs,
+                                    )
+                                except Exception as mat_err:
+                                    logger.warning(
+                                        f"Alpha matting fallback triggered ({mat_err}); retrying with standard mask."
+                                    )
+                                    result = remove(
+                                        input_image,
+                                        alpha_matting=False,
+                                        **remove_kwargs,
+                                    )
+                            else:
                                 result = remove(
                                     input_image,
                                     alpha_matting=False,
                                     **remove_kwargs,
                                 )
-                        else:
-                            result = remove(
-                                input_image,
-                                alpha_matting=False,
-                                **remove_kwargs,
-                            )
 
-                        logger.info(f"Result mode: {result.mode}")
-                        # Always save as PNG to preserve transparency
-                        result.save(str(out_p), "PNG", optimize=True)
+                            logger.info(f"Result mode: {result.mode}")
+                            # Always save as PNG to preserve transparency
+                            result.save(str(out_p), "PNG", optimize=True)
+                    except (UnidentifiedImageError, Image.DecompressionBombError) as img_err:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Invalid or unsupported image file: {img_err}",
+                        )
                     return resolved_model
 
                 output_filename = f"nobg_{Path(safe_name).stem}.png"
@@ -306,9 +400,11 @@ async def remove_background_handler(
                     logger.warning(f"Failed to delete temp upload {file_path}: {ex}")
 
         return {"message": "Background removal processed", "files": output_files}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error in remove_background: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Background removal failed on server.")
 
 # In-memory storage for isolated download tasks
 active_downloads: Dict[str, Dict[str, Any]] = {}
@@ -327,8 +423,8 @@ def get_cookie_file() -> Optional[str]:
             return str(c)
     return None
 
-def build_base_ytdlp_opts(progress_hook=None, postprocessor_hook=None) -> Dict[str, Any]:
-    """Common yt-dlp options configured for maximum speed, Node.js challenge solving, and fallback clients."""
+def build_base_ytdlp_opts(progress_hook=None, postprocessor_hook=None, url: str = "") -> Dict[str, Any]:
+    """Common yt-dlp options configured for YouTube, TikTok, Vimeo, TLS verification, and speed."""
     opts: Dict[str, Any] = {
         'quiet': False,
         'no_warnings': False,
@@ -336,7 +432,7 @@ def build_base_ytdlp_opts(progress_hook=None, postprocessor_hook=None) -> Dict[s
         'no_color': True,
         'noprogress': True,
         'noplaylist': True,
-        'no_check_certificates': True,
+        'no_check_certificates': False,  # Enforce TLS certificate verification
         'retries': 5,
         'fragment_retries': 5,
         'concurrent_fragments': 5,      # High-speed parallel chunk downloads
@@ -344,11 +440,22 @@ def build_base_ytdlp_opts(progress_hook=None, postprocessor_hook=None) -> Dict[s
         'prefer_ffmpeg': True,
         'restrictfilenames': True,
         'windowsfilenames': True,
-        # Enable Node.js JS runtime for modern YouTube challenge solving
+        'socket_timeout': 30,
+        'http_headers': {
+            'User-Agent': (
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                'AppleWebKit/537.36 (KHTML, like Gecko) '
+                'Chrome/131.0.0.0 Safari/537.36'
+            ),
+            'Accept-Language': 'en-US,en;q=0.9',
+        },
+        # Enable Node.js JS runtime for modern challenge solving
         'js_runtimes': {'node': {}},
     }
+    if url and is_tiktok_url(url):
+        opts['http_headers']['Referer'] = 'https://www.tiktok.com/'
     cookie_path = get_cookie_file()
-    if cookie_path:
+    if cookie_path and not (url and is_tiktok_url(url)):
         opts['cookiefile'] = cookie_path
     if progress_hook:
         opts['progress_hooks'] = [progress_hook]
@@ -508,7 +615,7 @@ async def get_task_download_progress(task_id: str):
     }
 
 def _extract_video_info_sync(url: str):
-    opts = build_base_ytdlp_opts()
+    opts = build_base_ytdlp_opts(url=url)
     opts.update({
         'quiet': True,
         'no_warnings': True,
@@ -516,7 +623,8 @@ def _extract_video_info_sync(url: str):
     })
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            logger.info(f"Extracting info for URL: {url}")
+            host = urlparse(url).hostname or "external"
+            logger.info(f"Extracting video metadata from host: {host}")
             return ydl.extract_info(url, download=False)
     except Exception as e:
         err_msg = str(e)
@@ -529,14 +637,16 @@ def _extract_video_info_sync(url: str):
         raise
 
 @app.post("/api/get-video-info")
-async def get_video_info(url: str = Form(...)):
+async def get_video_info(request: Request, url: str = Form(...)):
+    enforce_rate_limit(request, "video-info", max_requests=30, window_seconds=60)
     try:
         validated_url = validate_external_media_url(url)
+        tiktok_mode = is_tiktok_url(validated_url)
         info = await run_in_threadpool(_extract_video_info_sync, validated_url)
         if not info:
             raise HTTPException(status_code=400, detail="Could not retrieve video information")
 
-        formats = info.get('formats', [])
+        formats = info.get('formats') or []
 
         # Find best audio stream size to add to video streams
         audio_fmts = [f for f in formats if f.get('vcodec') == 'none' and f.get('acodec') != 'none']
@@ -550,7 +660,7 @@ async def get_video_info(url: str = Form(...)):
             f for f in formats
             if f.get('vcodec') != 'none'
             and f.get('height')
-            and 'storyboard' not in f.get('format_note', '').lower()
+            and 'storyboard' not in (f.get('format_note') or '').lower()
             and f.get('ext') != 'mhtml'
         ]
 
@@ -565,20 +675,31 @@ async def get_video_info(url: str = Form(...)):
                 grouped[key] = []
             grouped[key].append(f)
 
+        def _is_watermarked(item: Dict[str, Any]) -> bool:
+            fid = str(item.get('format_id') or '').lower()
+            note = str(item.get('format_note') or '').lower()
+            return 'watermark' in note or 'watermark' in fid or fid.startswith('download')
+
         quality_list = []
         for (h, is_60), flist in sorted(grouped.items(), key=lambda x: (x[0][0], x[0][1]), reverse=True):
             def fmt_score(item):
-                vcodec = item.get('vcodec', '')
-                ext = item.get('ext', '')
+                vcodec = item.get('vcodec', '') or ''
+                ext = item.get('ext', '') or ''
                 size = item.get('filesize') or item.get('filesize_approx') or 0
-                proto = item.get('protocol', '')
+                proto = item.get('protocol', '') or ''
                 score = 0
+                if tiktok_mode:
+                    # Strongly prefer watermark-free H.264 MP4 streams on TikTok
+                    if not _is_watermarked(item):
+                        score += 100
+                    if item.get('acodec') not in (None, 'none'):
+                        score += 30
                 if size > 0: score += 50
                 if proto == 'https': score += 20
-                if 'avc' in vcodec: score += 10
+                if 'avc' in vcodec or 'h264' in vcodec: score += 10
                 elif 'vp9' in vcodec or 'vp09' in vcodec: score += 5
                 elif 'av01' in vcodec: score += 3
-                if ext == 'mp4': score += 2
+                if ext == 'mp4': score += 4
                 return score
 
             best_f = max(flist, key=fmt_score)
@@ -595,6 +716,8 @@ async def get_video_info(url: str = Form(...)):
 
             if is_60:
                 res_label += f" {int(best_f.get('fps') or 60)}fps"
+            if tiktok_mode and not _is_watermarked(best_f):
+                res_label += " (No Watermark)"
 
             quality_list.append({
                 'format_id': best_f['format_id'],
@@ -606,10 +729,23 @@ async def get_video_info(url: str = Form(...)):
                 'vcodec': best_f.get('vcodec', ''),
             })
 
+        # Fallback for single-stream direct videos (some TikTok / short-form clips)
+        if not quality_list and info.get('url'):
+            quality_list.append({
+                'format_id': info.get('format_id') or 'best',
+                'height': info.get('height') or 720,
+                'fps': info.get('fps') or 30,
+                'resolution': 'Best Available (No Watermark)' if tiktok_mode else 'Best Available',
+                'filesize_approx': info.get('filesize') or info.get('filesize_approx') or 0,
+                'ext': info.get('ext') or 'mp4',
+                'vcodec': info.get('vcodec') or 'h264',
+            })
+
         return {
             'title': info.get('title', 'Unknown Title'),
             'thumbnail': info.get('thumbnail', ''),
-            'uploader': info.get('uploader') or info.get('channel') or '',
+            'uploader': info.get('uploader') or info.get('channel') or info.get('creator') or '',
+            'platform': 'tiktok' if tiktok_mode else (info.get('extractor_key') or 'web').lower(),
             'formats': quality_list,
             'duration': info.get('duration', 0)
         }
@@ -617,7 +753,7 @@ async def get_video_info(url: str = Form(...)):
         raise
     except Exception as e:
         logger.error(f"Error in get_video_info: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=400, detail="Could not analyze this media URL. Verify the link is public and supported.")
 
 def _download_video_sync(url: str, format_id: Optional[str], audio_only: bool, format_ext: str, task_id: str, target_resolution: str = ""):
     task_dir = DOWNLOAD_DIR / task_id
@@ -626,9 +762,10 @@ def _download_video_sync(url: str, format_id: Optional[str], audio_only: bool, f
     progress_handler = TaskProgressHandler(task_id, is_audio_only=audio_only, target_resolution=target_resolution)
     base_opts = build_base_ytdlp_opts(
         progress_hook=progress_handler.progress_hook,
-        postprocessor_hook=progress_handler.postprocessor_hook
+        postprocessor_hook=progress_handler.postprocessor_hook,
+        url=url,
     )
-    base_opts['outtmpl'] = str(task_dir / '%(title)s.%(ext)s')
+    base_opts['outtmpl'] = str(task_dir / '%(title).120s.%(ext)s')
 
     if audio_only:
         ydl_opts = {
@@ -646,8 +783,9 @@ def _download_video_sync(url: str, format_id: Optional[str], audio_only: bool, f
             'writesubtitles': False,
         }
     else:
-        if format_id:
-            format_spec = f'{format_id}+bestaudio/best'
+        if format_id and format_id != 'best':
+            # Support both split video+audio (YouTube) and pre-muxed combined streams (TikTok)
+            format_spec = f'{format_id}+bestaudio/{format_id}/best'
         else:
             format_spec = 'bestvideo+bestaudio/best'
         ydl_opts = {
@@ -658,7 +796,8 @@ def _download_video_sync(url: str, format_id: Optional[str], audio_only: bool, f
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            logger.info(f"Task {task_id}: Downloading {url}")
+            host = urlparse(url).hostname or "external"
+            logger.info(f"Task {task_id}: Downloading media from host {host}")
             info = ydl.extract_info(url, download=True)
             if not info:
                 raise Exception("Failed to extract or download video")
@@ -715,6 +854,7 @@ def _download_video_sync(url: str, format_id: Optional[str], audio_only: bool, f
 
 @app.post("/api/download-video")
 async def download_video(
+    request: Request,
     url: str = Form(...),
     format_id: str = Form(None),
     audio_only: bool = Form(False),
@@ -722,6 +862,7 @@ async def download_video(
     task_id: Optional[str] = Form(None),
     target_resolution: Optional[str] = Form("")
 ):
+    enforce_rate_limit(request, "video-dl", max_requests=20, window_seconds=60)
     try:
         validated_url = validate_external_media_url(url)
         safe_format_id = re.sub(r'[^a-zA-Z0-9._+-]', '', format_id)[:64] if format_id else None
@@ -756,7 +897,7 @@ async def download_video(
         raise
     except Exception as e:
         logger.error(f"Error in download_video: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Video download failed. Please check the URL and try again.")
 
 def cleanup_after_transfer(path: Path, task_id: Optional[str] = None):
     """Immediately remove file from server storage once client finishes downloading it."""
@@ -780,12 +921,22 @@ def cleanup_after_transfer(path: Path, task_id: Optional[str] = None):
 
     threading.Thread(target=_delayed_delete, daemon=True).start()
 
+def _is_within_dir(candidate: Path, base: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(base.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 @app.get("/api/download/{filename:path}")
 async def download_file(filename: str, task_id: Optional[str] = None, preview: bool = False):
     try:
-        # Sanitize path and task_id to prevent directory traversal
+        # Reject traversal attempts, glob wildcards, or dotfiles
+        if any(tok in filename for tok in ("..", "*", "?", "[", "]", "\\", "\x00")):
+            raise HTTPException(status_code=400, detail="Invalid filename")
         clean_name = sanitize_filename(filename, "")
-        if not clean_name:
+        if not clean_name or clean_name != Path(filename).name.strip():
             raise HTTPException(status_code=404, detail="File not found")
         safe_tid = sanitize_task_id(task_id) if task_id else None
         target_path: Optional[Path] = None
@@ -793,38 +944,32 @@ async def download_file(filename: str, task_id: Optional[str] = None, preview: b
 
         # 1. Check in OUTPUT_DIR
         out_direct = OUTPUT_DIR / clean_name
-        if out_direct.exists() and out_direct.is_file():
+        if _is_within_dir(out_direct, OUTPUT_DIR) and out_direct.exists() and out_direct.is_file():
             target_path = out_direct
 
         # 2. Check in specific task subdirectory in DOWNLOAD_DIR
         if not target_path and safe_tid:
             task_specific = DOWNLOAD_DIR / safe_tid / clean_name
-            if task_specific.exists() and task_specific.is_file():
+            if _is_within_dir(task_specific, DOWNLOAD_DIR) and task_specific.exists() and task_specific.is_file():
                 target_path = task_specific
 
         # 3. Check in root DOWNLOAD_DIR
         if not target_path:
             dl_direct = DOWNLOAD_DIR / clean_name
-            if dl_direct.exists() and dl_direct.is_file():
+            if _is_within_dir(dl_direct, DOWNLOAD_DIR) and dl_direct.exists() and dl_direct.is_file():
                 target_path = dl_direct
 
-        # 4. Check within any task subdirectory in DOWNLOAD_DIR
-        if not target_path:
-            matches = list(DOWNLOAD_DIR.glob(f"*/{clean_name}"))
-            if matches:
-                target_path = max(matches, key=lambda p: p.stat().st_mtime)
-                resolved_task_id = target_path.parent.name
-
-        # 5. Search recursively if exact name match wasn't found immediately
-        if not target_path:
-            all_matches = list(DOWNLOAD_DIR.rglob(clean_name)) + list(OUTPUT_DIR.rglob(clean_name))
-            if all_matches:
-                target_path = all_matches[0]
-                if target_path.parent != DOWNLOAD_DIR and target_path.parent != OUTPUT_DIR:
-                    resolved_task_id = target_path.parent.name
+        # 4. Exact filename check inside task subdirectories (no wildcard expansion)
+        if not target_path and DOWNLOAD_DIR.exists():
+            for sub in DOWNLOAD_DIR.iterdir():
+                if sub.is_dir():
+                    cand = sub / clean_name
+                    if _is_within_dir(cand, DOWNLOAD_DIR) and cand.exists() and cand.is_file():
+                        target_path = cand
+                        resolved_task_id = sub.name
+                        break
 
         if not target_path:
-            logger.error(f"File not found: {filename}")
             raise HTTPException(status_code=404, detail="File not found")
 
         if preview:
@@ -847,7 +992,7 @@ async def download_file(filename: str, task_id: Optional[str] = None, preview: b
         raise
     except Exception as e:
         logger.error(f"Error in download_file: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Unable to serve requested file.")
 
 MAX_AGE_SECONDS = 1800 # 30 minutes for any abandoned/uncollected files
 

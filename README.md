@@ -31,11 +31,22 @@ Nearly all document, PDF, image, audio, developer, security, and data tools run 
 ### 4. FFmpeg Audio Converter (100% In-Browser WASM)
 - Extract audio tracks from video (`MP4`, `MOV`, `MKV`, `WebM`, `AVI`) or convert between **MP3, WAV, AAC, FLAC, OGG, and M4A** with selectable bitrates (`128k`–`320k`) using locally bundled `@ffmpeg/ffmpeg` + `@ffmpeg/core` WebAssembly.
 
-### 5. Video & Audio Downloader (Server-Assisted `yt-dlp`)
-- Download multi-resolution MP4 videos (up to 4K) or 320kbps MP3 audio from YouTube, Vimeo, TikTok, and more via `yt-dlp` with Node.js challenge solving, task-isolated download directories, live progress polling, and automatic post-transfer file cleanup.
+### 5. Video & Audio Downloader (Ephemeral Server-Assisted `yt-dlp`)
+- Download multi-resolution MP4 videos (up to 4K) or 320kbps MP3 audio from **YouTube**, **TikTok (No Watermark preference + `vm.tiktok.com` / `vt.tiktok.com` short links)**, **Vimeo**, **Reddit**, and more.
+- **Privacy-first ephemeral proxy:** Browser Same-Origin/CORS restrictions prevent direct client-side media fetching from platforms like TikTok and YouTube, so the self-hosted backend handles extraction with **zero URL logging** (hostname-only logs), task-isolated directories, and automatic file deletion **2.5 seconds** after transfer.
 
 ### 6. 551 Total Tools Across 12 Categories
 - **Developer (91)** · **Images (86)** · **Utilities (79)** · **PDF (61)** · **Text (61)** · **Media (43)** · **Design (33)** · **Data (25)** · **Business (23)** · **Security (20)** · **Social (17)** · **Files (12)**
+
+---
+
+## Security & Privacy Hardening
+
+- **100% Browser-First Architecture:** 549+ tools execute entirely in client-side WebAssembly/JavaScript with zero server uploads.
+- **SSRF & URL Injection Protection:** Strict external URL validation blocks private/loopback/link-local IPs, IPv6-mapped IPv4 addresses (`::ffff:127.0.0.1`), cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`), embedded credentials, non-HTTP(S) ports, and CLI flag injection.
+- **Path Traversal & Glob Isolation:** File downloads reject `..`, glob wildcards (`*`, `?`, `[`, `]`), null bytes, and dotfiles, enforcing canonical directory containment.
+- **Upload DoS & Decompression Bomb Limits:** Server Studio AI uploads enforce a 20-file batch cap, 25 MB per-file streaming limit (`413`), 40-megapixel image ceiling, and strict image decoding that rejects disguised HTML/script payloads (`400`).
+- **Rate Limiting, TLS & Security Headers:** Per-IP sliding-window rate limits (`429`), strict TLS certificate verification in `yt-dlp`, sanitized `500` error responses, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Permissions-Policy`, and `Cross-Origin-Resource-Policy: same-site`.
 
 ---
 
@@ -127,8 +138,9 @@ npm run typecheck
 npm run build
 ```
 
-### Backend (Pytest)
+### Backend (Pytest — API & Security Suite)
 ```bash
+PYTHONPATH=backend .venv/bin/pytest backend/tests/test_security.py -v
 PYTHONPATH=backend .venv/bin/pytest backend/tests/test_main.py -v
 ```
 
@@ -143,13 +155,14 @@ unified-tools-app/
 │   ├── requirements.txt               # Python dependencies
 │   └── tests/
 │       ├── test_main.py               # Pytest API & background removal tests
+│       ├── test_security.py           # 37-test security & TikTok regression suite
 │       └── bateman_test.png           # Test image fixture
 ├── frontend/
 │   ├── public/                        # Purple favicon & touch icons (pdfjs/ staged at build)
 │   ├── scripts/
 │   │   └── stage-pdfjs-assets.mjs     # Copies pdf.js worker/cmaps/fonts locally
 │   ├── src/
-│   │   ├── __tests__/all-tools.test.ts# Automated tests for all 551 tools & file dropper
+│   │   ├── __tests__/                 # Automated tests for all 551 tools, engines & dropper
 │   │   ├── components/                # Liquid Glass layout, TopBar, Sidebar, modals, pages
 │   │   ├── engines/                   # 28 client-side processing engines
 │   │   ├── features/

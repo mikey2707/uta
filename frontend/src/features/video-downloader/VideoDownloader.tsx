@@ -229,9 +229,19 @@ const VideoDownloader: React.FC = () => {
         <CardContent className="p-6 sm:p-8 space-y-6">
           <PrivacyBadge
             mode="server"
-            label="Server-Assisted • Local yt-dlp Engine"
-            detail="Required to bypass browser CORS for external video URLs • Auto-deleted after transfer"
+            label="Ephemeral Local Proxy • YouTube, TikTok (No Watermark), Vimeo & More"
+            detail="Required due to browser CORS • URLs are never logged • Files auto-deleted 2.5s after transfer"
           />
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+            {["YouTube", "TikTok (No Watermark)", "TikTok Short Links (vm/vt)", "Vimeo", "Reddit"].map((site) => (
+              <span
+                key={site}
+                className="px-2.5 py-0.5 rounded-full bg-purple-500/10 border border-purple-400/25 text-purple-600 dark:text-purple-300"
+              >
+                {site}
+              </span>
+            ))}
+          </div>
           <div className="flex flex-col sm:flex-row items-center gap-3">
             <div className="relative flex-1 w-full">
               <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-zinc-400 pointer-events-none" />
@@ -335,9 +345,10 @@ const VideoDownloader: React.FC = () => {
       {videoInfo && (
         <Card className="overflow-hidden border-zinc-200/80 dark:border-zinc-800/80 shadow-xl">
           <div className="flex flex-col md:flex-row gap-6 p-6">
-            {videoInfo.thumbnail && (
+            {videoInfo.thumbnail && /^https?:\/\//i.test(videoInfo.thumbnail) && (
               <div className="relative w-full md:w-72 h-44 rounded-xl overflow-hidden bg-black shrink-0 shadow-md">
                 <img
+                  referrerPolicy="no-referrer"
                   src={videoInfo.thumbnail}
                   alt={videoInfo.title}
                   className="w-full h-full object-cover"
